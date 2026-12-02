@@ -15,36 +15,46 @@ import (
 	"github.com/tchssk/gh-local/internal/worktree"
 )
 
-// gcFixture makes worktrees of o/r: #1 merged, #2 open, #3 closed with changes, and #4 deleted on GitHub.
-func gcFixture(t *testing.T) (*gcOptions, func(int) string) {
+// fixtureKinds are the worktrees of o/r that makeWorktrees makes.
+var fixtureKinds = map[int]target.Kind{1: target.KindPR, 2: target.KindIssue, 3: target.KindIssue, 4: target.KindIssue}
+
+// makeWorktrees makes the worktrees of fixtureKinds, with a new file in #3.
+// It returns the worktree root and the path of each number.
+func makeWorktrees(t *testing.T) (string, func(int) string) {
 	t.Helper()
 	cl, _ := newClone(t)
 	root := filepath.Join(t.TempDir(), "worktrees")
-	kinds := map[int]target.Kind{1: target.KindPR, 2: target.KindIssue, 3: target.KindIssue, 4: target.KindIssue}
 	path := func(n int) string {
 		return worktree.Path(root, target.Target{Owner: "o", Repo: "r", Number: n})
 	}
-	for n := 1; n <= 4; n++ {
-		_, err := worktree.Ensure(cl, root, target.Target{Kind: kinds[n], Owner: "o", Repo: "r", Number: n}, false)
+	for n := 1; n <= len(fixtureKinds); n++ {
+		_, err := worktree.Ensure(cl, root, target.Target{Kind: fixtureKinds[n], Owner: "o", Repo: "r", Number: n}, false)
 		require.NoError(t, err)
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(path(3), "mine.txt"), nil, 0o644))
+	return root, path
+}
 
+// fixtureClient answers #1 merged, #2 open, #3 closed, and #4 not found.
+func fixtureClient() (github.ClientOps, error) {
 	states := map[int]github.State{1: github.StateMerged, 2: github.StateOpen, 3: github.StateClosed}
-	opts := &gcOptions{
+	return &github.MockClient{IssueFn: func(tg target.Target) (*github.Issue, error) {
+		s, ok := states[tg.Number]
+		if !ok {
+			return nil, &api.HTTPError{StatusCode: 404}
+		}
+		return &github.Issue{Kind: fixtureKinds[tg.Number], State: s}, nil
+	}}, nil
+}
+
+func gcFixture(t *testing.T) (*gcOptions, func(int) string) {
+	t.Helper()
+	root, path := makeWorktrees(t)
+	return &gcOptions{
 		worktreeRoot: &root,
 		lockPath:     filepath.Join(t.TempDir(), "lock"),
-		newClient: func() (github.ClientOps, error) {
-			return &github.MockClient{IssueFn: func(tg target.Target) (*github.Issue, error) {
-				s, ok := states[tg.Number]
-				if !ok {
-					return nil, &api.HTTPError{StatusCode: 404}
-				}
-				return &github.Issue{Kind: kinds[tg.Number], State: s}, nil
-			}}, nil
-		},
-	}
-	return opts, path
+		newClient:    fixtureClient,
+	}, path
 }
 
 func TestRunGC(t *testing.T) {
