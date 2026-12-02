@@ -49,20 +49,30 @@ func newClone(t *testing.T) (string, string) {
 	return cl, gitRun(t, seed, "rev-parse", "HEAD")
 }
 
-// testOptions finds clonePath for any target and fails on GitHub API calls.
-func testOptions(t *testing.T, clonePath string) *rootOptions {
-	return &rootOptions{
-		roots:        []string{"/roots/a", "/roots/b"},
-		worktreeRoot: filepath.Join(t.TempDir(), "worktrees"),
-		lockPath:     filepath.Join(t.TempDir(), "lock"),
-		newClient: func() (github.ClientOps, error) {
-			return nil, errors.New("no API calls expected")
-		},
+// testCloneOptions finds clonePath for any target.
+func testCloneOptions(t *testing.T, clonePath string) cloneOptions {
+	return cloneOptions{
+		roots:     []string{"/roots/a", "/roots/b"},
+		lockPath:  filepath.Join(t.TempDir(), "lock"),
 		findClone: func([]string, target.Target) (string, error) { return clonePath, nil },
 		makeClone: func(string, target.Target, io.Writer) (string, error) {
 			return "", errors.New("no clone expected")
 		},
 	}
+}
+
+// noAPI fails on GitHub API calls.
+func noAPI() (github.ClientOps, error) { return nil, errors.New("no API calls expected") }
+
+// prClient answers that any number is an open pull request.
+func prClient() (github.ClientOps, error) {
+	return &github.MockClient{IssueFn: func(target.Target) (*github.Issue, error) {
+		return &github.Issue{Kind: target.KindPR, State: github.StateOpen}, nil
+	}}, nil
+}
+
+func testOptions(t *testing.T, clonePath string) *rootOptions {
+	return &rootOptions{cloneOptions: testCloneOptions(t, clonePath), newClient: noAPI}
 }
 
 func runJSON(t *testing.T, opts *rootOptions, arg string) map[string]any {
@@ -112,11 +122,7 @@ func TestRunRoot(t *testing.T) {
 
 	t.Run("number resolved", func(t *testing.T) {
 		opts := testOptions(t, "/src/o/r")
-		opts.newClient = func() (github.ClientOps, error) {
-			return &github.MockClient{IssueFn: func(target.Target) (*github.Issue, error) {
-				return &github.Issue{Kind: target.KindPR, State: github.StateOpen}, nil
-			}}, nil
-		}
+		opts.newClient = prClient
 
 		m := runJSON(t, opts, "o/r#5")
 
@@ -169,41 +175,6 @@ func TestRunRoot(t *testing.T) {
 		assert.Equal(t, "Cloning...\n", log.String())
 		assert.FileExists(t, opts.lockPath)
 	})
-
-	t.Run("worktree", func(t *testing.T) {
-		cl, head := newClone(t)
-		opts := testOptions(t, cl)
-		opts.worktree = true
-		wt := filepath.Join(opts.worktreeRoot, "o", "r", "1", "r")
-
-		m := runJSON(t, opts, "https://github.com/o/r/pull/1")
-
-		assert.Equal(t, map[string]any{
-			"url": "https://github.com/o/r/pull/1", "kind": "pr", "owner": "o", "repo": "r", "number": float64(1),
-			"clone": cl, "worktree": wt, "head": head, "previous_head": "", "created": true, "updated": false,
-		}, m)
-		assert.FileExists(t, opts.lockPath)
-
-		var out, log bytes.Buffer
-		opts.json = false
-		require.NoError(t, runRoot(context.Background(), &out, &log, opts, "https://github.com/o/r/pull/1"))
-
-		assert.Equal(t, wt+"\n", out.String())
-		assert.Empty(t, log.String(), "nothing changed")
-	})
-
-	t.Run("relative worktree root", func(t *testing.T) {
-		cl, _ := newClone(t)
-		opts := testOptions(t, cl)
-		opts.worktree = true
-		opts.worktreeRoot = "wt"
-		t.Chdir(t.TempDir())
-		var out bytes.Buffer
-
-		require.NoError(t, runRoot(context.Background(), &out, io.Discard, opts, "https://github.com/o/r/issues/2"))
-
-		assert.True(t, filepath.IsAbs(out.String()))
-	})
 }
 
 func notFound(t *testing.T) error {
@@ -220,9 +191,14 @@ func TestExitCode(t *testing.T) {
 		"two targets":        {[]string{"o/r", "o/s"}, exitUsage},
 		"unknown flag":       {[]string{"--nope", "o/r"}, exitUsage},
 		"invalid target":     {[]string{"https://gitlab.com/o/r"}, exitUsage},
-		"worktree of a repo": {[]string{"--worktree", "o/r"}, exitUsage},
 		"clone not found":    {[]string{"--root", "/nonexistent", "o/r"}, exitNotFound},
-		"flag without value": {[]string{"--worktree-root"}, exitUsage},
+		"flag without value": {[]string{"o/r", "--root"}, exitUsage},
+		"old worktree flag":  {[]string{"--worktree", "o/r/pull/1"}, exitUsage},
+		"add without target": {[]string{"worktree", "add"}, exitUsage},
+		"add a repository":   {[]string{"worktree", "add", "o/r"}, exitUsage},
+		"add unknown flag":   {[]string{"worktree", "add", "--nope", "o/r#1"}, exitUsage},
+		"add clone not found": {[]string{"worktree", "add", "--root", "/nonexistent",
+			"--worktree-root", "/nonexistent/wt", "https://github.com/o/r/pull/1"}, exitNotFound},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := RootCmd()

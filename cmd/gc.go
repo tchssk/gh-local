@@ -16,15 +16,15 @@ type gcOptions struct {
 	dryRun bool
 	force  bool
 
-	worktreeRoot *string // the --worktree-root of the root command
+	worktreeRoot *string // the --worktree-root of the worktree command
 	lockPath     string
 	newClient    func() (github.ClientOps, error)
 }
 
-// GCCmd returns the "gc" command.
-func GCCmd(root *rootOptions) *cobra.Command {
+// GCCmd returns the "worktree gc" command.
+func GCCmd(root *rootOptions, worktreeRoot *string) *cobra.Command {
 	opts := &gcOptions{
-		worktreeRoot: &root.worktreeRoot,
+		worktreeRoot: worktreeRoot,
 		lockPath:     root.lockPath,
 		newClient:    root.newClient,
 	}
@@ -32,11 +32,11 @@ func GCCmd(root *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "gc",
 		Short: "Remove the worktrees of closed pull requests and issues",
-		Long: `Remove the worktrees made by --worktree whose pull request or issue is closed or merged.
+		Long: `Remove the worktrees made by worktree add whose pull request or issue is closed or merged.
 
 A worktree with changes is kept unless --force is given. Branches are kept.`,
 		Example: `  # Show what would be removed
-  $ gh local gc --dry-run`,
+  $ gh local worktree gc --dry-run`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			return usage(cobra.NoArgs(cmd, args))
 		},

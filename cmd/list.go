@@ -20,23 +20,23 @@ type listOptions struct {
 	json  bool
 	state bool
 
-	worktreeRoot *string // the --worktree-root of the root command
+	worktreeRoot *string // the --worktree-root of the worktree command
 	newClient    func() (github.ClientOps, error)
 }
 
-// ListCmd returns the "list" command.
-func ListCmd(root *rootOptions) *cobra.Command {
+// ListCmd returns the "worktree list" command.
+func ListCmd(root *rootOptions, worktreeRoot *string) *cobra.Command {
 	opts := &listOptions{
-		worktreeRoot: &root.worktreeRoot,
+		worktreeRoot: worktreeRoot,
 		newClient:    root.newClient,
 	}
 
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the worktrees",
-		Long:  "List the worktrees made by --worktree with their commit and whether they have changes.",
+		Long:  "List the worktrees made by worktree add with their commit and whether they have changes.",
 		Example: `  # Show whether each pull request or issue is still open
-  $ gh local list --state`,
+  $ gh local worktree list --state`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			return usage(cobra.NoArgs(cmd, args))
 		},

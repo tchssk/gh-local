@@ -12,33 +12,55 @@ import (
 	ghconfig "github.com/cli/go-gh/v2/pkg/config"
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/tchssk/gh-local/internal/clone"
 	"github.com/tchssk/gh-local/internal/github"
 	"github.com/tchssk/gh-local/internal/target"
-	"github.com/tchssk/gh-local/internal/worktree"
 )
 
-type rootOptions struct {
-	roots        []string
-	worktreeRoot string
-	clone        bool
-	worktree     bool
-	force        bool
-	json         bool
+// cloneOptions finds the clone, and makes it with --clone. The root command and worktree add use it.
+type cloneOptions struct {
+	roots []string
+	clone bool
 
 	lockPath  string
-	newClient func() (github.ClientOps, error)
 	findClone func([]string, target.Target) (string, error)
 	makeClone func(string, target.Target, io.Writer) (string, error)
+}
+
+func (o *cloneOptions) addFlags(fs *pflag.FlagSet) {
+	fs.StringArrayVar(&o.roots, "root", []string{"."}, "Directory to look for clones in; repeat for more")
+	fs.BoolVar(&o.clone, "clone", false, "Clone the repository into the first root when no clone is found")
+}
+
+// locate returns the clone of t, cloning it with --clone. The caller holds the lock when cloning.
+func (o *cloneOptions) locate(t target.Target, log io.Writer) (string, error) {
+	dir, err := o.findClone(o.roots, t)
+	if errors.Is(err, clone.ErrNotFound) {
+		if !o.clone {
+			return "", &exitError{code: exitNotFound, err: err}
+		}
+		return o.makeClone(o.roots[0], t, log)
+	}
+	return dir, err
+}
+
+type rootOptions struct {
+	cloneOptions
+	json bool
+
+	newClient func() (github.ClientOps, error)
 }
 
 // RootCmd returns the root "local" command.
 func RootCmd() *cobra.Command {
 	opts := &rootOptions{
-		lockPath:  filepath.Join(ghconfig.StateDir(), "gh-local", "lock"),
+		cloneOptions: cloneOptions{
+			lockPath:  filepath.Join(ghconfig.StateDir(), "gh-local", "lock"),
+			findClone: clone.Find,
+			makeClone: clone.Clone,
+		},
 		newClient: func() (github.ClientOps, error) { return github.NewClient() },
-		findClone: clone.Find,
-		makeClone: clone.Clone,
 	}
 
 	root := &cobra.Command{
@@ -51,8 +73,8 @@ OWNER/REPO#123, or a git remote URL. The clone is looked for at <root>/OWNER/REP
 		Example: `  # Go to the clone
   $ cd "$(gh local https://github.com/OWNER/REPO/pull/123)"
 
-  # Go to a worktree of the pull request, cloning the repository if needed
-  $ cd "$(gh local --clone --worktree https://github.com/OWNER/REPO/pull/123)"`,
+  # Go to the clone, cloning the repository if needed
+  $ cd "$(gh local --root ~/src --clone OWNER/REPO)"`,
 		// Show "gh local" instead of just "local" in help and usage output.
 		Annotations: map[string]string{
 			cobra.CommandDisplayNameAnnotation: "gh local",
@@ -71,21 +93,15 @@ OWNER/REPO#123, or a git remote URL. The clone is looked for at <root>/OWNER/REP
 	root.SetVersionTemplate("gh local version {{.Version}}\n")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usage(err) })
 
-	root.PersistentFlags().StringVar(&opts.worktreeRoot, "worktree-root",
-		filepath.Join(ghconfig.DataDir(), "gh-local", "worktrees"), "Directory for worktrees")
-	root.Flags().StringArrayVar(&opts.roots, "root", []string{"."}, "Directory to look for clones in; repeat for more")
-	root.Flags().BoolVar(&opts.clone, "clone", false, "Clone the repository into the first root when no clone is found")
-	root.Flags().BoolVar(&opts.worktree, "worktree", false, "Print a worktree of the pull request or the issue, making or updating it")
-	root.Flags().BoolVar(&opts.force, "force", false, "Discard changes in the worktree when updating it")
+	opts.addFlags(root.Flags())
 	root.Flags().BoolVar(&opts.json, "json", false, "Print JSON instead of the path")
 
-	root.AddCommand(GCCmd(opts))
-	root.AddCommand(ListCmd(opts))
+	root.AddCommand(WorktreeCmd(opts))
 
 	return root
 }
 
-// result is the output of --json. The worktree fields appear only with --worktree.
+// result is the output of --json.
 type result struct {
 	URL    string      `json:"url"`
 	Kind   target.Kind `json:"kind"`
@@ -93,15 +109,10 @@ type result struct {
 	Repo   string      `json:"repo"`
 	Number int         `json:"number,omitempty"`
 	Clone  string      `json:"clone"`
-	*worktreeResult
 }
 
-type worktreeResult struct {
-	Worktree     string `json:"worktree"`
-	Head         string `json:"head"`
-	PreviousHead string `json:"previous_head"`
-	Created      bool   `json:"created"`
-	Updated      bool   `json:"updated"`
+func newResult(t target.Target, clone string) result {
+	return result{URL: t.URL(), Kind: t.Kind, Owner: t.Owner, Repo: t.Repo, Number: t.Number, Clone: clone}
 }
 
 func runRoot(ctx context.Context, out, log io.Writer, opts *rootOptions, arg string) error {
@@ -109,73 +120,38 @@ func runRoot(ctx context.Context, out, log io.Writer, opts *rootOptions, arg str
 	if err != nil {
 		return usage(err)
 	}
-	if opts.worktree && t.Kind == target.KindRepo {
-		return usage(fmt.Errorf("%s: --worktree needs a pull request or an issue", arg))
-	}
-	if t.Kind == target.KindNumber && (opts.worktree || opts.json) {
-		if t, err = resolve(opts, t); err != nil {
+	if t.Kind == target.KindNumber && opts.json {
+		if t, err = resolve(opts.newClient, t); err != nil {
 			return err
 		}
 	}
-
-	if opts.clone || opts.worktree {
+	if opts.clone {
 		unlock, err := lock(ctx, opts.lockPath)
 		if err != nil {
 			return err
 		}
 		defer unlock()
 	}
-
-	dir, err := opts.findClone(opts.roots, t)
-	if errors.Is(err, clone.ErrNotFound) {
-		if !opts.clone {
-			return &exitError{code: exitNotFound, err: err}
-		}
-		dir, err = opts.makeClone(opts.roots[0], t, log)
-	}
+	dir, err := opts.locate(t, log)
 	if err != nil {
 		return err
 	}
-
-	res := result{URL: t.URL(), Kind: t.Kind, Owner: t.Owner, Repo: t.Repo, Number: t.Number, Clone: dir}
-	path := dir
-	if opts.worktree {
-		root, err := filepath.Abs(opts.worktreeRoot)
-		if err != nil {
-			return err
-		}
-		wt, err := worktree.Ensure(dir, root, t, opts.force)
-		if err != nil {
-			return err
-		}
-		switch {
-		case wt.Created:
-			fmt.Fprintf(log, "created %s at %s\n", wt.Path, wt.Head)
-		case wt.Updated:
-			fmt.Fprintf(log, "updated %s from %s to %s\n", wt.Path, wt.PreviousHead, wt.Head)
-		}
-		res.worktreeResult = &worktreeResult{
-			Worktree:     wt.Path,
-			Head:         wt.Head,
-			PreviousHead: wt.PreviousHead,
-			Created:      wt.Created,
-			Updated:      wt.Updated,
-		}
-		path = wt.Path
-	}
-
 	if opts.json {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		return enc.Encode(res)
+		return printJSON(out, newResult(t, dir))
 	}
-	_, err = fmt.Fprintln(out, path)
+	_, err = fmt.Fprintln(out, dir)
 	return err
 }
 
+func printJSON(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
 // resolve asks GitHub whether OWNER/REPO#N is a pull request or an issue.
-func resolve(opts *rootOptions, t target.Target) (target.Target, error) {
-	client, err := opts.newClient()
+func resolve(newClient func() (github.ClientOps, error), t target.Target) (target.Target, error) {
+	client, err := newClient()
 	if err != nil {
 		return t, err
 	}
