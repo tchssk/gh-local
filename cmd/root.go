@@ -79,6 +79,8 @@ OWNER/REPO#123, or a git remote URL. The clone is looked for at <root>/OWNER/REP
 	root.Flags().BoolVar(&opts.force, "force", false, "Discard changes in the worktree when updating it")
 	root.Flags().BoolVar(&opts.json, "json", false, "Print JSON instead of the path")
 
+	root.AddCommand(GCCmd(opts))
+
 	return root
 }
 
