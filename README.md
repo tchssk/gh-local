@@ -41,7 +41,7 @@ gh alias set --shell l 'gh local --root ~/src "$@"'
 
 ### Worktrees
 
-`gh local worktree add` prints the path of a worktree at `<worktree-root>/OWNER/REPO/<number>/REPO`. The worktree root is `~/.local/share/gh/gh-local/worktrees`; give `--worktree-root` to change it. It takes `--root` and `--clone` to find the clone.
+`gh local worktree add` prints the path of a worktree at `<worktree-root>/OWNER/REPO/<number>/REPO`. The worktree root is `~/.local/share/gh/gh-local/worktrees`; give `--worktree-root` to change it. It takes `--root` and `--clone` to find the clone. It asks GitHub whether the number is a pull request or an issue, so a URL with `/issues/` that points to a pull request works too.
 
 - A pull request's worktree moves to the latest head each time. It fetches `pull/<number>/head`, so pull requests from forks work too.
 - An issue's worktree is made at the head of the default branch and stays there.

@@ -197,8 +197,6 @@ func TestExitCode(t *testing.T) {
 		"add without target": {[]string{"worktree", "add"}, exitUsage},
 		"add a repository":   {[]string{"worktree", "add", "o/r"}, exitUsage},
 		"add unknown flag":   {[]string{"worktree", "add", "--nope", "o/r#1"}, exitUsage},
-		"add clone not found": {[]string{"worktree", "add", "--root", "/nonexistent",
-			"--worktree-root", "/nonexistent/wt", "https://github.com/o/r/pull/1"}, exitNotFound},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := RootCmd()

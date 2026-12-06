@@ -99,10 +99,10 @@ func runAdd(ctx context.Context, out, log io.Writer, opts *addOptions, arg strin
 	if t.Kind == target.KindRepo {
 		return usage(fmt.Errorf("%s: needs a pull request or an issue", arg))
 	}
-	if t.Kind == target.KindNumber {
-		if t, err = resolve(opts.newClient, t); err != nil {
-			return err
-		}
+	// Ask GitHub even for a URL: GitHub sends /issues/N of a pull request to /pull/N,
+	// so such URLs go around, and a wrong kind would check out the wrong commit.
+	if t, err = resolve(opts.newClient, t); err != nil {
+		return err
 	}
 	root, err := filepath.Abs(*opts.worktreeRoot)
 	if err != nil {
