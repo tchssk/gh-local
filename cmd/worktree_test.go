@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tchssk/gh-local/internal/clone"
+	"github.com/tchssk/gh-local/internal/github"
 	"github.com/tchssk/gh-local/internal/target"
 )
 
@@ -20,7 +21,16 @@ func addOptionsFor(t *testing.T, clonePath string) *addOptions {
 	return &addOptions{
 		cloneOptions: testCloneOptions(t, clonePath),
 		worktreeRoot: &root,
-		newClient:    noAPI,
+		newClient:    kindClient(target.KindPR),
+	}
+}
+
+// kindClient answers that any number is an open pull request or issue of kind k.
+func kindClient(k target.Kind) func() (github.ClientOps, error) {
+	return func() (github.ClientOps, error) {
+		return &github.MockClient{IssueFn: func(target.Target) (*github.Issue, error) {
+			return &github.Issue{Kind: k, State: github.StateOpen}, nil
+		}}, nil
 	}
 }
 
@@ -52,21 +62,51 @@ func TestRunAdd(t *testing.T) {
 		assert.Empty(t, log.String(), "nothing changed")
 	})
 
-	t.Run("number", func(t *testing.T) {
-		cl, head := newClone(t)
+	// The kind comes from GitHub, not from the target.
+	for _, tc := range []struct {
+		name, arg, url string
+		kind           target.Kind
+		pr             bool // whether the worktree is at the pull request's head, not the default branch
+	}{
+		{"number", "o/r#1", "https://github.com/o/r/pull/1", target.KindPR, true},
+		{"issue URL of a pull request", "https://github.com/o/r/issues/1", "https://github.com/o/r/pull/1", target.KindPR, true},
+		{"pull request URL of an issue", "https://github.com/o/r/pull/1", "https://github.com/o/r/issues/1", target.KindIssue, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cl, prHead := newClone(t)
+			opts := addOptionsFor(t, cl)
+			opts.newClient = kindClient(tc.kind)
+			opts.json = true
+			var out bytes.Buffer
+
+			require.NoError(t, runAdd(context.Background(), &out, io.Discard, opts, tc.arg))
+
+			var m map[string]any
+			require.NoError(t, json.Unmarshal(out.Bytes(), &m))
+			assert.Equal(t, tc.url, m["url"])
+			assert.Equal(t, tc.pr, m["head"] == prHead)
+		})
+	}
+
+	t.Run("not found", func(t *testing.T) {
+		cl, _ := newClone(t)
 		opts := addOptionsFor(t, cl)
-		opts.newClient = prClient
-		var out bytes.Buffer
+		opts.newClient = func() (github.ClientOps, error) {
+			return &github.MockClient{IssueFn: func(target.Target) (*github.Issue, error) {
+				return nil, notFound(t)
+			}}, nil
+		}
 
-		require.NoError(t, runAdd(context.Background(), &out, io.Discard, opts, "o/r#1"))
+		err := runAdd(context.Background(), io.Discard, io.Discard, opts, "https://github.com/o/r/pull/1")
 
-		assert.Equal(t, filepath.Join(*opts.worktreeRoot, "o", "r", "1", "r")+"\n", out.String())
-		assert.Equal(t, head, gitRun(t, filepath.Join(*opts.worktreeRoot, "o", "r", "1", "r"), "rev-parse", "HEAD"))
+		assert.ErrorContains(t, err, "o/r#1: no such pull request or issue")
+		assert.NoFileExists(t, opts.lockPath)
 	})
 
 	t.Run("relative worktree root", func(t *testing.T) {
 		cl, _ := newClone(t)
 		opts := addOptionsFor(t, cl)
+		opts.newClient = kindClient(target.KindIssue)
 		rel := "wt"
 		opts.worktreeRoot = &rel
 		t.Chdir(t.TempDir())
